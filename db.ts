@@ -108,7 +108,8 @@ export function finance() {
   const cash = r2(contributed + revenue - expenses - capReturned - dividends);
   const profit = r2(revenue - expenses);
   const retainedProfit = r2(profit - dividends);
-  const distributable = unrecovered > 0 ? 0 : Math.max(0, Math.min(retainedProfit, cash));
+  // Libre para utilidades: toda la caja menos el capital que falta devolver (ese queda reservado).
+  const distributable = Math.max(0, r2(cash - unrecovered));
   return {
     cash,
     revenue,
@@ -165,14 +166,56 @@ export function partnerCapital() {
   });
 }
 
+// Utilidades por socio. A cada uno le toca su % de la ganancia de Cafetier desde el inicio
+// (cobrado − gastos y compras). Cada uno saca cuando quiere; lo que puede sacar ahora es lo que
+// le resta, sin pasarse de lo libre (caja − capital pendiente de devolver).
+// excludeWithdrawalId: para validar la edición de un retiro sin contarlo dos veces.
+export function profitShares(excludeWithdrawalId = 0) {
+  const ex = Number(excludeWithdrawalId || 0);
+  const sum = (sql: string, ...args: any[]) => Number(qVal(sql, ...args) ?? 0);
+  const revenue = sum("SELECT COALESCE(SUM(amount),0) AS v FROM sales_payments");
+  const expenses = sum("SELECT COALESCE(SUM(amount),0) AS v FROM expenses");
+  const contributed = sum("SELECT COALESCE(SUM(amount),0) AS v FROM capital_contributions");
+  const capReturned = sum("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE kind='capital_return' AND id<>?", ex);
+  const profit = r2(revenue - expenses);
+  const partners = qAll<any>("SELECT * FROM partners ORDER BY id");
+  let pendingCapital = 0;
+  let paidTotal = 0;
+  const rows = partners.map(p => {
+    const pc = sum("SELECT COALESCE(SUM(amount),0) AS v FROM capital_contributions WHERE partner_name=?", p.name);
+    const pr = sum("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE kind='capital_return' AND partner_name=? AND id<>?", p.name, ex);
+    pendingCapital += Math.max(0, pc - pr);
+    const taken = sum("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE kind='dividend' AND partner_name=? AND id<>?", p.name, ex);
+    paidTotal += taken;
+    const entitled = r2((Math.max(0, profit) * Number(p.share_pct || 0)) / 100);
+    return { name: p.name, share_pct: Number(p.share_pct || 0), entitled, taken: r2(taken), remaining: r2(entitled - taken) };
+  });
+  const cash = r2(contributed + revenue - expenses - capReturned - paidTotal);
+  const free = r2(cash - pendingCapital);
+  return {
+    profit,
+    cash,
+    pendingCapital: r2(pendingCapital),
+    free,
+    paidTotal: r2(paidTotal),
+    partners: rows.map(r => ({ ...r, can_take: r2(Math.max(0, Math.min(r.remaining, free))) })),
+  };
+}
+
 export function financialPosition(month = thisMonth()) {
   const f = finance();
   const accounts = accountBalances();
-  const partners = partnerCapital().map(p => ({
-    ...p,
-    dividend_capacity: r2((f.distributable * p.share_pct) / 100),
-    dividends_available: r2((f.distributable * p.share_pct) / 100),
-  }));
+  const shares = profitShares();
+  const partners = partnerCapital().map(p => {
+    const s = shares.partners.find(x => x.name === p.name);
+    return {
+      ...p,
+      dividend_capacity: s?.can_take ?? 0,
+      dividends_available: s?.can_take ?? 0,
+      profit_entitled: s?.entitled ?? 0,
+      profit_remaining: s?.remaining ?? 0,
+    };
+  });
   const receivables = Number(qVal(`
     SELECT COALESCE(SUM(CASE WHEN so.total_amount - COALESCE(so.isr_amount,0) - COALESCE((SELECT SUM(amount) FROM sales_payments WHERE order_id=so.id),0) > 0
       THEN so.total_amount - COALESCE(so.isr_amount,0) - COALESCE((SELECT SUM(amount) FROM sales_payments WHERE order_id=so.id),0) ELSE 0 END),0) AS v
@@ -231,11 +274,12 @@ export function financialPosition(month = thisMonth()) {
       cafetier_cash: r2(cafetierCash),
     },
     dividendAdvice: {
-      canDistribute: f.unrecovered <= 0 && f.distributable > 0,
-      available: f.distributable,
-      blockedReason: f.unrecovered > 0 ? "Primero hay que devolver aportes reembolsables de socios." : f.distributable <= 0 ? "Todavia no hay utilidad distribuible con caja disponible." : "",
+      canDistribute: shares.free > 0,
+      available: Math.max(0, shares.free),
+      blockedReason: shares.free > 0 ? "" : "No hay ganancia libre: lo que hay en caja cubre el capital pendiente.",
       alreadyPaid: f.dividends,
     },
+    profitShares: shares,
   };
 }
 

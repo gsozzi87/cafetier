@@ -383,8 +383,10 @@ body{background:radial-gradient(1100px 560px at 72% -12%, #fdfaf3, var(--bg))}
 
 /* Filas de 3 tarjetas (dashboard): 3 columnas en escritorio y tablet, 1 en celular */
 .grid.cards.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid.cards.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.metric .row.between .btn{flex:none}
 .section-title input.input{padding:7px 10px}
 @media (max-width: 600px){
-  .grid.cards.three{grid-template-columns:1fr}
+  .grid.cards.three,.grid.cards.two{grid-template-columns:1fr}
   .section-title{flex-wrap:wrap}
 }

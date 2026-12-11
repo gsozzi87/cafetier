@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import fs from "fs";
 import path from "path";
-import { autoExpense, createPO, docNo, ensureInvItem, estimatedLoss, finance, financialPosition, getNum, getSettings, invMove, invTotal, normAccount, normInvType, normPartner, now, partnerCapital, qAll, qGet, qRun, qVal, r2, recalcPO, recalcSO, recomputeItemQuantity, resetData, thisMonth, today, tx } from "./db";
+import { autoExpense, createPO, docNo, ensureInvItem, estimatedLoss, finance, financialPosition, getNum, getSettings, invMove, invTotal, normAccount, normInvType, normPartner, now, partnerCapital, profitShares, qAll, qGet, qRun, qVal, r2, recalcPO, recalcSO, recomputeItemQuantity, resetData, thisMonth, today, tx } from "./db";
 
 const api = new Hono();
 const ok = (d: any = null) => ({ success: true, data: d });
@@ -110,6 +110,18 @@ function checkCapitalReturn(partner: string, amount: number, excludeWithdrawalId
   const pending = pendingCapital(partner, excludeWithdrawalId);
   req(amount <= pending + 0.005, `A ${partner} solo le falta devolver $${Math.max(0, pending).toFixed(2)} de capital. Lo que pase de eso es reparto de utilidades, no devolución.`);
 }
+const mxn = (n: number) => new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(Math.max(0, Number(n || 0)));
+// Retiro de utilidades: nadie saca más de lo que le toca (su % de la ganancia menos lo que ya sacó)
+// ni más de lo libre (caja − capital pendiente de devolver).
+function checkDividend(partner: string, amount: number, excludeWithdrawalId = 0) {
+  const s = profitShares(excludeWithdrawalId);
+  const p = s.partners.find(x => x.name === partner);
+  req(p, "Socio inválido");
+  if (amount <= p!.can_take + 0.005) return;
+  req(p!.remaining > 0.005, `${partner} ya sacó toda su parte: le tocan ${mxn(p!.entitled)} y sacó ${mxn(p!.taken)}.`);
+  req(amount <= p!.remaining + 0.005, `A ${partner} le resta sacar ${mxn(p!.remaining)} (le tocan ${mxn(p!.entitled)}, su ${p!.share_pct}% de la ganancia, y ya sacó ${mxn(p!.taken)}).`);
+  req(false, `A ${partner} le resta sacar ${mxn(p!.remaining)}, pero ahora solo hay ${mxn(s.free)} libres (la caja menos el capital pendiente de devolver).`);
+}
 function purchaseOrderView(row: any) {
   if (!row) return row;
   const totalEstimated = Number(row.estimated_cost || 0) + Number(row.estimated_shipping_cost || 0);
@@ -209,8 +221,8 @@ function cashbookRows(start?: string | null, end?: string | null) {
     JOIN expense_categories ec ON ec.id=e.category_id
     UNION ALL
     SELECT 'withdrawal' AS source, w.id AS source_id, substr(w.created_at,1,10) AS date,
-      CASE w.kind WHEN 'capital_return' THEN 'Devolución de capital' ELSE 'Dividendo' END AS type,
-      CASE w.kind WHEN 'capital_return' THEN 'Retiro' ELSE 'Dividendo' END AS clase,
+      CASE w.kind WHEN 'capital_return' THEN 'Devolución de capital' ELSE 'Retiro de utilidades' END AS type,
+      CASE w.kind WHEN 'capital_return' THEN 'Retiro' ELSE 'Utilidades' END AS clase,
       w.partner_name AS person, COALESCE(w.paid_from_account,'Dinero Cafetier') AS account,
       COALESCE(w.notes,'') AS detail,
       w.amount AS amount, -w.amount AS signed_amount, w.created_at AS created_at, NULL AS ref_type, NULL AS ref_id
@@ -425,7 +437,7 @@ api.get("/dashboard", c => {
     itzaIn: r2(Number(itza.contributed)),          // lo que puso Itza
     itzaReturned: r2(Number(itza.returned)),       // lo que se le transfirió
     owesItza: r2(Number(itza.pending)),            // lo que se le debe
-    dividends: r2(cafetierBalance - Number(itza.pending)),
+    dividends: position.profitShares.free,         // libre para utilidades (caja − capital pendiente)
   };
   const openSales = Number(qVal("SELECT COUNT(*) AS v FROM sales_orders WHERE status NOT IN ('completado','cancelado')") ?? 0);
   const pendingPO = Number(qVal("SELECT COUNT(*) AS v FROM purchase_orders WHERE status IN ('sin_fondos','pendiente','parcial')") ?? 0);
@@ -458,6 +470,7 @@ api.get("/dashboard", c => {
     accounts: position.accounts,
     receivables: position.receivables,
     dividendAdvice: position.dividendAdvice,
+    profitShares: position.profitShares,
     lastSales,
     lastPO,
     lastPurchaseOrders: lastPO,
@@ -468,7 +481,7 @@ api.get("/dashboard", c => {
 api.get("/libro-caja", c => {
   const month = c.req.query("month") || thisMonth();
   const ingresos = qAll("SELECT cc.id, cc.contribution_date AS fecha, 'Aporte de capital' AS tipo, cc.partner_name AS quien, cc.description AS detalle, cc.amount AS monto FROM capital_contributions cc WHERE substr(cc.contribution_date,1,7)=? UNION ALL SELECT sp.id+100000, substr(sp.created_at,1,10) AS fecha, 'Cobro de venta' AS tipo, COALESCE(sp.registered_by,'Sistema') AS quien, 'Pago pedido #'||sp.order_id AS detalle, sp.amount AS monto FROM sales_payments sp WHERE substr(sp.created_at,1,7)=? ORDER BY fecha", month, month);
-  const egresos = qAll("SELECT e.id, e.expense_date AS fecha, ec.name AS tipo, e.paid_by AS quien, COALESCE(e.description,'') AS detalle, e.amount AS monto FROM expenses e JOIN expense_categories ec ON ec.id=e.category_id WHERE substr(e.expense_date,1,7)=? UNION ALL SELECT w.id+200000, substr(w.created_at,1,10) AS fecha, CASE w.kind WHEN 'capital_return' THEN 'Retorno de capital' ELSE 'Dividendo' END AS tipo, w.partner_name AS quien, COALESCE(w.notes,'') AS detalle, w.amount AS monto FROM withdrawals w WHERE substr(w.created_at,1,7)=? ORDER BY fecha", month, month);
+  const egresos = qAll("SELECT e.id, e.expense_date AS fecha, ec.name AS tipo, e.paid_by AS quien, COALESCE(e.description,'') AS detalle, e.amount AS monto FROM expenses e JOIN expense_categories ec ON ec.id=e.category_id WHERE substr(e.expense_date,1,7)=? UNION ALL SELECT w.id+200000, substr(w.created_at,1,10) AS fecha, CASE w.kind WHEN 'capital_return' THEN 'Retorno de capital' ELSE 'Retiro de utilidades' END AS tipo, w.partner_name AS quien, COALESCE(w.notes,'') AS detalle, w.amount AS monto FROM withdrawals w WHERE substr(w.created_at,1,7)=? ORDER BY fecha", month, month);
   const f = finance();
   return c.json(ok({ month, ingresos, egresos, saldo: f.cash, total_ingresos: ingresos.reduce((s: number, r: any) => s + r.monto, 0), total_egresos: egresos.reduce((s: number, r: any) => s + r.monto, 0) }));
 });
@@ -533,6 +546,7 @@ api.put("/cashbook/:source/:id", async c => {
     const cur = qGet<any>("SELECT * FROM withdrawals WHERE id=?", id);
     req(cur, "Retiro no encontrado");
     if (cur.kind === "capital_return") checkCapitalReturn(normPartner(b.person || cur.partner_name), amount, id);
+    else checkDividend(normPartner(b.person || cur.partner_name), amount, id);
     qRun("UPDATE withdrawals SET partner_name=?,amount=?,month=?,paid_from_account=?,notes=?,created_at=? WHERE id=?", normPartner(b.person || cur.partner_name), amount, (b.date || today()).slice(0, 7), normAccount(b.account || cur.paid_from_account || "Axel"), b.detail || b.notes || null, setIsoDate(cur.created_at, b.date || today()), id);
   } else {
     return c.json(fail("Movimiento inválido"), 400);
@@ -1298,35 +1312,7 @@ api.post("/capital-requests", async c => {
 api.delete("/capital-requests/:id", c => { qRun("UPDATE capital_requests SET status='cancelled',updated_at=? WHERE id=?", now(), c.req.param("id")); return c.json(ok(true)); });
 
 api.get("/dividend-orders", c => c.json(ok(qAll("SELECT * FROM dividend_orders ORDER BY id DESC"))));
-api.post("/dividend-orders", async c => {
-  const b = await body(c);
-  const f = finance();
-  req(f.unrecovered <= 0, "Primero hay que recuperar todo el capital reembolsable");
-  const amount = r2(num(b.total_amount, f.distributable));
-  req(amount > 0, "No hay utilidades distribuibles");
-  req(amount <= f.distributable, "Excede lo distribuible");
-  const r = qRun("INSERT INTO dividend_orders(dividend_no,month,total_amount,status,notes,created_at) VALUES (?,?,?,'open',?,?)", docNo("DIV"), b.month || thisMonth(), amount, b.notes || null, now());
-  return c.json(ok(qGet("SELECT * FROM dividend_orders WHERE id=?", Number(r.lastInsertRowid))));
-});
-api.post("/dividend-orders/:id/pay", async c => {
-  const b = await body(c);
-  const row = qGet<any>("SELECT * FROM dividend_orders WHERE id=?", c.req.param("id"));
-  if (!row) return c.json(fail("No encontrada"), 404);
-  req(row.status === "open", "La orden ya no está abierta");
-  const f = finance();
-  req(f.unrecovered <= 0, "Primero hay que recuperar todo el capital");
-  req(Number(row.total_amount) <= f.distributable, "Excede lo distribuible actual");
-  const partners = qAll<any>("SELECT * FROM partners ORDER BY id");
-  const pay = tx(() => {
-    for (const p of partners) {
-      const share = r2((Number(row.total_amount) * Number(p.share_pct || 0)) / 100);
-      if (share > 0) qRun("INSERT INTO withdrawals(kind,partner_name,amount,month,dividend_order_id,paid_from_account,notes,created_at) VALUES ('dividend',?,?,?,?,?,?,?)", p.name, share, row.month, row.id, normAccount(b.paid_from_account || "Dinero Cafetier"), `Dividendos ${row.month}`, now());
-    }
-    qRun("UPDATE dividend_orders SET status='paid', paid_at=? WHERE id=?", now(), row.id);
-  });
-  pay();
-  return c.json(ok(true));
-});
+// Las órdenes de dividendos 50/50 se reemplazaron por retiros de utilidades por socio (POST /withdrawals/dividend).
 
 api.get("/partner-assets", c => c.json(ok(qAll("SELECT * FROM partner_assets ORDER BY purchase_date DESC, id DESC"))));
 api.post("/partner-assets", async c => {
@@ -1368,19 +1354,16 @@ api.post("/withdrawals/capital-return", async c => {
   qRun("INSERT INTO withdrawals(kind,partner_name,amount,month,paid_from_account,notes,created_at) VALUES ('capital_return',?,?,?,?,?,?)", pn, r2(num(b.amount)), date.slice(0, 7), normAccount(b.paid_from_account || "Dinero Cafetier"), b.notes||"Retorno de capital", createdAt);
   return c.json(ok(true));
 });
+api.get("/profit-shares", c => c.json(ok(profitShares())));
 api.post("/withdrawals/dividend", async c => {
+  // Cada socio saca su parte cuando quiere: se registra quién, cuánto, de qué cuenta y cuándo.
   const b = await body(c);
-  const f = finance(); req(f.unrecovered <= 0, "Primero hay que recuperar todo el capital"); req(f.distributable > 0, "No hay utilidades distribuibles"); req(num(b.amount) <= f.distributable, "Excede lo distribuible"); req(f.cash >= num(b.amount), "Sin fondos");
-  const amount = r2(num(b.amount));
-  const partners = qAll<any>("SELECT * FROM partners ORDER BY id");
-  const div = tx(() => {
-    for (const p of partners) {
-      const share = r2((amount * p.share_pct) / 100);
-      if (share > 0) qRun("INSERT INTO withdrawals(kind,partner_name,amount,month,paid_from_account,notes,created_at) VALUES ('dividend',?,?,?,?,?,?)", p.name, share, b.month||thisMonth(), normAccount(b.paid_from_account || "Dinero Cafetier"), `Dividendos ${b.month||thisMonth()}`, now());
-    }
-  });
-  div();
-  return c.json(ok(true));
+  const pn = normPartner(b.partner_name); req(pn, "Socio obligatorio");
+  const amount = r2(num(b.amount)); req(amount > 0, "Monto inválido");
+  checkDividend(pn, amount);
+  const date = (b.date || today()).slice(0, 10);
+  qRun("INSERT INTO withdrawals(kind,partner_name,amount,month,paid_from_account,notes,created_at) VALUES ('dividend',?,?,?,?,?,?)", pn, amount, date.slice(0, 7), normAccount(b.paid_from_account || "Dinero Cafetier"), b.notes || null, setIsoDate(now(), date));
+  return c.json(ok(profitShares()));
 });
 api.delete("/withdrawals/:id", c => { qRun("DELETE FROM withdrawals WHERE id=?", c.req.param("id")); return c.json(ok(true)); });
 

@@ -257,7 +257,7 @@ async function renderDashboard() {
     <div class="grid cards three">
       ${card("En la cuenta de Cafetier", caf.cash, "Disponible hoy")}
       ${card("Por cobrar", d.receivables || 0, "Ventas todavía no pagadas")}
-      ${card("Libre para utilidades", caf.dividends, Number(caf.dividends) > 0 ? `Cuenta Cafetier − deuda con Itza · 50% c/u ${money(caf.dividends / 2)}` : "Cuenta Cafetier − deuda con Itza", "accent")}
+      ${card("Libre para utilidades", caf.dividends, (d.profitShares?.partners || []).length ? `Le resta sacar: ${d.profitShares.partners.map(p => `${esc(p.name)} ${money(p.remaining)}`).join(" · ")}` : "Caja − capital pendiente de Itza", "accent")}
     </div>
 
     <div class="section-title">
@@ -750,6 +750,7 @@ function cashClassBadge(clase) {
     "Aporte": ["var(--accent-soft)", "var(--accent)"],
     "Retiro": ["#efe9fb", "#6b4ea8"],
     "Dividendo": ["var(--green-soft)", "var(--green)"],
+    "Utilidades": ["var(--green-soft)", "var(--green)"],
   };
   const [bg, fg] = map[clase] || ["#f0f0f0", "#666"];
   return `<span class="badge" style="background:${bg};color:${fg}">${esc(clase || "—")}</span>`;
@@ -870,32 +871,42 @@ function deleteCashbookMovement(source, id) {
 }
 
 async function renderCapital() {
-  const [summary, requests, contributions, dividends, withdrawals, assets] = await Promise.all([
+  const [summary, requests, contributions, withdrawals, assets] = await Promise.all([
     api("/capital/summary"),
     api("/capital-requests"),
     api("/capital-contributions"),
-    api("/dividend-orders"),
     api("/withdrawals"),
     api("/partner-assets"),
   ]);
+  const ps = summary.profitShares || { partners: [], free: 0, profit: 0, paidTotal: 0 };
 
   document.getElementById("content").innerHTML = `
     <div class="row between" style="margin-bottom:12px">
       <div class="row wrap">
         <button class="btn primary" onclick="App.newCapitalReturn()">Devolver capital</button>
-        <button class="btn green" onclick="App.newDividendOrder()">Orden de dividendos fin de mes</button>
+        <button class="btn green" onclick="App.newProfitWithdrawal()">Sacar utilidades</button>
       </div>
     </div>
 
-    <div class="grid cards">
+    <div class="section-title"><h3>Utilidades por socio</h3><small>A cada uno le toca su parte de la ganancia de Cafetier (${money(ps.profit)} desde el inicio)</small></div>
+    <div class="grid cards two">
+      ${ps.partners.map(p => `
+        <div class="card metric">
+          <div class="row between"><div class="label">${esc(p.name)} · ${p.share_pct}% · le resta sacar</div><button class="btn green sm" onclick="App.newProfitWithdrawal('${esc(p.name)}')" ${p.can_take > 0.004 ? "" : "disabled"}>Sacar</button></div>
+          <div class="value money">${money(p.remaining)}</div>
+          <small>Le tocan ${money(p.entitled)} · ya sacó ${money(p.taken)}${p.remaining < -0.004 ? " · sacó de más" : p.can_take < p.remaining - 0.004 ? ` · hoy puede sacar ${money(p.can_take)} (lo libre)` : ""}</small>
+        </div>`).join("")}
+    </div>
+
+    <div class="grid cards" style="margin-top:12px">
       <div class="card metric"><div class="label">Caja disponible</div><div class="value money">${money(summary.finance.availableCash)}</div><small>Liquidez actual</small></div>
       <div class="card metric"><div class="label">Capital aportado</div><div class="value money">${money(summary.finance.totalContributed)}</div><small>Recuperado ${money(summary.finance.capitalRecovered)}</small></div>
-      <div class="card metric"><div class="label">Capital pendiente</div><div class="value money">${money(-Number(summary.finance.unrecoveredCapital || 0))}</div><small>${summary.finance.unrecoveredCapital > 0 ? "Bloquea dividendos" : "Capital totalmente recuperado"}</small></div>
-      <div class="card metric"><div class="label">Dividendos distribuibles</div><div class="value money">${money(summary.finance.distributableDividends)}</div><small>Solo al recuperar el capital</small></div>
+      <div class="card metric"><div class="label">Capital pendiente</div><div class="value money">${money(-Number(summary.finance.unrecoveredCapital || 0))}</div><small>${summary.finance.unrecoveredCapital > 0 ? "Queda reservado en caja, no se reparte" : "Capital totalmente recuperado"}</small></div>
+      <div class="card metric"><div class="label">Libre para utilidades</div><div class="value money">${money(ps.free)}</div><small>Caja − capital pendiente de devolver</small></div>
       <div class="card metric accent"><div class="label">Falta pasar a Itza</div><div class="value money">${money(-Number(summary.settlement?.cafetierToItza ?? summary.settlement?.axelToItza ?? 0))}</div><small>${esc(summary.settlement?.reason || "")}</small></div>
       <div class="card metric"><div class="label">Cuentas por cobrar</div><div class="value money">${money(summary.receivables || 0)}</div><small>Pedidos aún no pagados</small></div>
       <div class="card metric"><div class="label">Resultado del mes</div><div class="value money">${money(summary.monthly?.profit || 0)}</div><small>Cobrado − gastos y compras del mes</small></div>
-      <div class="card metric"><div class="label">Dividendos pagados</div><div class="value money">${money(-Number(summary.dividendAdvice?.alreadyPaid || 0))}</div><small>${summary.dividendAdvice?.canDistribute ? "Puede evaluarse reparto" : esc(summary.dividendAdvice?.blockedReason || "")}</small></div>
+      <div class="card metric"><div class="label">Utilidades ya sacadas</div><div class="value money">${money(-Number(ps.paidTotal || 0))}</div><small>${ps.partners.map(p => `${esc(p.name)} ${money(p.taken)}`).join(" · ")}</small></div>
     </div>
 
     <div class="split" style="margin-top:12px">
@@ -904,8 +915,8 @@ async function renderCapital() {
           <h3>Capital por socio</h3>
           ${summary.partners.map(p => `
             <div class="item">
-              <div class="row between"><strong>${esc(p.name)} · ${p.share_pct}%</strong><span class="money">${money(p.dividend_capacity)}</span></div>
-              <div class="small muted">Aportó ${money(p.contributed)} · recuperó ${money(p.capital_returned)} · dividendos pagados ${money(p.dividends_paid)}</div>
+              <div class="row between"><strong>${esc(p.name)} · ${p.share_pct}%</strong><span class="money ${signCls(-p.unrecovered)}">${money(-Number(p.unrecovered || 0))}</span></div>
+              <div class="small muted">Aportó ${money(p.contributed)} · se le devolvió ${money(p.capital_returned)} · ${p.unrecovered > 0 ? "falta devolverle" : "no se le debe capital"}</div>
             </div>`).join("")}
         </div>
 
@@ -932,21 +943,11 @@ async function renderCapital() {
 
       <div class="stack">
         <div class="card">
-          <div class="row between"><h3>Órdenes de dividendos</h3><span class="pill">${dividends.length}</span></div>
-          ${dividends.length ? dividends.map(d => `
-            <div class="item">
-              <div class="row between"><strong>${esc(d.dividend_no)}</strong><div class="line-actions">${statusBadge(d.status)} ${d.status === "open" ? `<button class="btn green sm" onclick="App.payDividendOrder(${d.id})">Pagar</button>` : ""}</div></div>
-              <div class="small muted">${esc(d.month)} · ${money(d.total_amount)}</div>
-              <div class="small muted">${esc(d.notes || "")}</div>
-            </div>`).join("") : `<div class="empty">Sin órdenes de dividendos.</div>`}
-        </div>
-
-        <div class="card">
           <div class="row between"><h3>Retiros</h3><span class="pill">${withdrawals.length}</span></div>
-          ${withdrawals.length ? withdrawals.map(w => `
+          ${withdrawals.length ? withdrawals.slice().reverse().map(w => `
             <div class="item">
-              <div class="row between"><strong>${esc(w.partner_name)}</strong><div class="line-actions"><span class="money">${money(w.amount)}</span>${editIcon(`App.editWithdrawal(${w.id})`)}${delIcon(`App.deleteWithdrawal(${w.id})`)}</div></div>
-              <div class="small muted">${w.kind === "capital_return" ? "Devolución de capital" : "Dividendo"} · sale de ${esc(w.paid_from_account || "Dinero Cafetier")} · ${esc(w.month || "")}</div>
+              <div class="row between"><strong>${esc(w.partner_name)}</strong><div class="line-actions"><span class="money neg">${money(-Number(w.amount || 0))}</span>${editIcon(`App.editWithdrawal(${w.id})`)}${delIcon(`App.deleteWithdrawal(${w.id})`)}</div></div>
+              <div class="small muted">${w.kind === "capital_return" ? "Devolución de capital" : "Utilidades"} · sale de ${esc(w.paid_from_account || "Dinero Cafetier")}</div>
               <div class="small muted">${esc((w.created_at || "").slice(0, 10))} ${w.notes ? "· " + esc(w.notes) : ""}</div>
             </div>`).join("") : `<div class="empty">Sin retiros.</div>`}
         </div>
@@ -2095,38 +2096,52 @@ function newCapitalReturn() {
   }]);
 }
 
-function newDividendOrder() {
-  openModal("Orden de dividendos fin de mes", `
-    <div class="notice warn">Solo podés repartir dividendos cuando todo el capital fue recuperado y hay caja disponible.</div>
+async function newProfitWithdrawal(partner = "") {
+  // Cada socio saca su parte cuando quiere: quién, cuánto, de qué cuenta. El servidor no deja pasarse.
+  const shares = await api("/profit-shares");
+  const rows = shares.partners || [];
+  const first = rows.find(r => r.name === partner) || rows.find(r => r.can_take > 0.004) || rows[0] || {};
+  const info = name => {
+    const p = rows.find(r => r.name === name) || {};
+    const extra = p.remaining < -0.004 ? `<br>Sacó ${money(-p.remaining)} de más.`
+      : p.can_take < p.remaining - 0.004 ? `<br>Hoy puede sacar ${money(p.can_take)}: es lo libre (caja − capital pendiente de devolver).` : "";
+    return `Le tocan ${money(p.entitled)} (${p.share_pct}% de la ganancia) · ya sacó ${money(p.taken)} · <strong>le resta ${money(p.remaining)}</strong>${extra}`;
+  };
+  const back = openModal("Sacar utilidades", `
+    <div class="notice ok" id="pwInfo">${info(first.name)}</div>
     <div class="form-grid">
-      <div class="field"><label>Mes</label><input class="input" id="divMonth" type="month" value="${todayStr().slice(0, 7)}" /></div>
-      <div class="field"><label>Monto total (opcional)</label><input class="input" id="divAmount" type="number" step="0.01" placeholder="Si queda vacío toma el máximo distribuible" /></div>
+      <div class="field"><label>Quién saca</label><select class="select" id="pwPartner">${partnerOptions(first.name)}</select></div>
+      <div class="field"><label>Monto</label>
+        <div class="row" style="gap:6px;flex-wrap:nowrap"><input class="input" id="pwAmount" type="number" step="0.01" min="0" placeholder="Hasta ${esc(money(first.can_take || 0))}" /><button class="btn ghost sm" type="button" id="pwAll">Todo</button></div>
+      </div>
+      <div class="field"><label>Fecha</label><input class="input" id="pwDate" type="date" value="${todayStr()}" /></div>
+      <div class="field"><label>Sale de cuenta</label><select class="select" id="pwAccount">${accountOptions("Dinero Cafetier")}</select></div>
     </div>
-    <div class="field"><label>Notas</label><input class="input" id="divNotes" /></div>
+    <div class="field"><label>Notas</label><input class="input" id="pwNotes" placeholder="Opcional" /></div>
   `, [{
-    label: "Crear orden",
-    kind: "primary",
+    label: "Registrar retiro",
+    kind: "green",
     onClick: async modal => {
-      await api("/dividend-orders", {
+      const amount = Number(val("pwAmount"));
+      if (!(amount > 0)) throw new Error("Poné un monto.");
+      await api("/withdrawals/dividend", {
         method: "POST",
-        body: {
-          month: val("divMonth"),
-          total_amount: val("divAmount") ? Number(val("divAmount")) : null,
-          notes: val("divNotes") || null,
-        },
+        body: { partner_name: val("pwPartner"), amount, date: val("pwDate"), paid_from_account: val("pwAccount"), notes: val("pwNotes") || null },
       });
       modal.remove();
-      toast("Orden de dividendos creada.", "ok");
-      setView("capital");
+      toast("Retiro de utilidades registrado.", "ok");
+      setView(state.view === "dashboard" ? "dashboard" : "capital");
     }
   }]);
-}
-
-function payDividendOrder(id) {
-  if (!confirm("¿Pagar esta orden de dividendos?")) return;
-  api(`/dividend-orders/${id}/pay`, { method: "POST" })
-    .then(() => { toast("Dividendos pagados.", "ok"); setView("capital"); })
-    .catch(err => toast(err.message, "error"));
+  const sel = document.getElementById("pwPartner");
+  const canTake = () => (rows.find(r => r.name === sel.value) || {}).can_take || 0;
+  sel.addEventListener("change", () => {
+    document.getElementById("pwInfo").innerHTML = info(sel.value);
+    document.getElementById("pwAmount").placeholder = `Hasta ${money(canTake())}`;
+    document.getElementById("pwAmount").value = "";
+  });
+  document.getElementById("pwAll").addEventListener("click", () => { document.getElementById("pwAmount").value = canTake().toFixed(2); });
+  return back;
 }
 
 function newPartnerAsset() {
@@ -3012,8 +3027,7 @@ const App = {
   editWithdrawal,
   deleteWithdrawal,
   newCapitalReturn,
-  newDividendOrder,
-  payDividendOrder,
+  newProfitWithdrawal,
   newPartnerAsset,
   newRoastingSession,
   editRoastingSession,

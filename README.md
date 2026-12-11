@@ -31,4 +31,5 @@ Sitio público + ERP interno (`/admin`) para ventas, compras, envíos, gastos, c
 - **Pedidos cancelados** quedan cancelados aunque después se registren pagos o envíos; se reactivan a propósito desde el detalle del pedido.
 - **Gastos automáticos** (de compras, envíos o bitácora) y los aportes "espejo" (Itza pagó algo de su bolsillo) se editan desde su origen, nunca sueltos en Gastos o en el Libro de Caja.
 - **Devolución de capital**: no puede superar lo que el socio aportó y todavía no se le devolvió.
+- **Utilidades**: a cada socio le toca su % de la ganancia de Cafetier desde el inicio (cobrado − gastos y compras). Cada uno saca cuando quiere desde *Capital & Utilidades → Sacar utilidades* (quién, cuánto, de qué cuenta y cuándo). Nadie puede pasarse de lo que le resta ni de lo libre: la caja menos el capital pendiente de devolver, que queda reservado.
 - **Libro de caja**: muestra saldo inicial, saldo acumulado por movimiento y saldo final; el saldo coincide con la caja real.
