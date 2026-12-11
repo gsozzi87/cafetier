@@ -874,9 +874,13 @@ api.post("/sales-orders", async c => {
       qRun("INSERT INTO sales_order_items(order_id,product_id,description,presentation,quantity,unit,unit_weight_kg,unit_price,subtotal) VALUES (?,?,?,?,?,?,?,?,?)", orderId, i.product_id||null, i.description||i.name||"Producto", i.presentation||null, num(i.quantity), i.unit||"pz", num(i.unit_weight_kg), num(i.unit_price), r2(num(i.quantity)*num(i.unit_price)));
     }
 
-    // Retail: pay + deduct inventory
+    // Mostrador: el café sale siempre en el momento; el cobro puede ser todo, una parte o nada
+    // (paga después). Lo que falta queda como pago pendiente y se cobra desde el detalle de la venta.
     if (type === "mostrador" && totalAmount > 0) {
-      qRun("INSERT INTO sales_payments(order_id,amount,method,notes,registered_by,received_account,created_at) VALUES (?,?,?,?,?,?,?)", orderId, totalAmount, b.payment_method||"efectivo", "Venta mostrador", b.registered_by||"Sistema", normAccount(b.received_account || "Axel"), now());
+      const explicit = b.paid_amount !== undefined && b.paid_amount !== null && b.paid_amount !== "";
+      const payNow = explicit ? r2(Math.min(totalAmount, Math.max(0, num(b.paid_amount))))
+        : (b.pay_now === 0 || b.pay_now === false || b.pay_now === "0") ? 0 : totalAmount;
+      if (payNow > 0) qRun("INSERT INTO sales_payments(order_id,amount,method,notes,registered_by,received_account,created_at) VALUES (?,?,?,?,?,?,?)", orderId, payNow, b.payment_method||"efectivo", payNow < totalAmount ? "Venta mostrador (pago parcial)" : "Venta mostrador", b.registered_by||"Sistema", normAccount(b.received_account || "Axel"), now());
       const ri = qGet<{ id: number }>("SELECT id FROM inventory_items WHERE item_type='roasted_coffee' ORDER BY id LIMIT 1");
       // No bloqueamos la venta de mostrador por falta de stock: si no alcanza, el café tostado
       // queda en negativo y se acomoda después con la carga de inventario (allowNegative).

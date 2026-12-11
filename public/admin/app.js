@@ -48,6 +48,10 @@ function todayStr() { const d = new Date(); return `${d.getFullYear()}-${String(
 function val(id) { return document.getElementById(id)?.value; }
 function setStatus(text) { document.getElementById("statusPill").textContent = text; }
 function statusBadge(status) { return `<span class="badge ${status}">${esc(status)}</span>`; }
+// Venta de mostrador sin saldar: se muestra como "pago pendiente" (en mostrador "abierto" solo significa eso).
+function saleBadge(order) {
+  return !isWholesale(order.order_type) && order.status === "abierto" ? `<span class="badge abierto">pago pendiente</span>` : statusBadge(order.status);
+}
 function titleize(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
 function moneySourceOptions(selected = "Dinero Cafetier") {
   if (selected === "Axel") selected = "Dinero Cafetier"; // la cuenta de Axel es la del negocio
@@ -290,7 +294,7 @@ async function renderDashboard() {
               <tr onclick="App.openSale(${row.id})" style="cursor:pointer">
                 <td>${esc(row.order_no)}</td>
                 <td>${esc(row.client_name || "Mostrador")}</td>
-                <td>${statusBadge(row.status)}</td>
+                <td>${saleBadge(row)}</td>
                 <td class="money">${money(row.total_amount)}</td>
                 <td class="money">${row.status === "cancelado" || pending(row) <= 0.004 ? `<span class="muted">—</span>` : money(pending(row))}</td>
               </tr>`).join("")}
@@ -346,35 +350,36 @@ function dashAll() { setView("dashboard", {}); }
 function salesTotals(order) {
   const paid = Number(order.paid_amount ?? order.paid ?? 0);
   const shipped = Number(order.shipped_kg ?? order.shipped ?? 0);
-  return { paid, shipped, pending: Math.max(0, Number(order.total_amount || 0) - paid) };
+  const pending = order.status === "cancelado" ? 0 : Math.max(0, Number(order.total_amount || 0) - paid - Number(order.isr_amount || 0));
+  return { paid, shipped, pending: pending > 0.004 ? pending : 0 };
 }
 
 function salesTableCard(title, rows, id, isMay) {
   const tot = rows.reduce((a, o) => {
     const t = salesTotals(o);
-    a.kg += Number(o.total_weight_kg || 0); a.amount += Number(o.total_amount || 0); a.paid += t.paid; return a;
-  }, { kg: 0, amount: 0, paid: 0 });
-  const cols = isMay ? 9 : 8;
+    a.kg += Number(o.total_weight_kg || 0); a.amount += Number(o.total_amount || 0); a.paid += t.paid; a.pending += t.pending; return a;
+  }, { kg: 0, amount: 0, paid: 0, pending: 0 });
   return `
     <div class="card" style="margin-bottom:14px">
       <div class="row between"><h3>${title}</h3><span class="pill">${rows.length} ${rows.length === 1 ? "venta" : "ventas"}</span></div>
       <table class="table" id="${id}">
-        <thead><tr><th>Fecha</th><th>Folio</th><th>Cliente</th><th>Estado</th><th>Kg</th>${isMay ? "<th>Precio/kg</th>" : ""}<th>Total</th><th>Pagado</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Folio</th><th>Cliente</th><th>Estado</th><th>Kg</th>${isMay ? "<th>Precio/kg</th>" : ""}<th>Total</th><th>Pagado</th><th>Falta cobrar</th><th></th></tr></thead>
         <tbody>
           ${rows.map(order => { const t = salesTotals(order); return `
             <tr>
               <td>${esc((order.created_at || "").slice(0, 10))}${order.delivery_date ? `<div class="tiny muted">entrega ${esc(order.delivery_date)}</div>` : ""}</td>
               <td><strong>${esc(order.order_no)}</strong></td>
               <td>${esc(order.client_name || "Mostrador")}</td>
-              <td>${statusBadge(order.status)}</td>
+              <td>${saleBadge(order)}</td>
               <td>${kg(order.total_weight_kg)}</td>
               ${isMay ? `<td class="money">${money(order.price_per_kg)}</td>` : ""}
               <td class="money">${money(order.total_amount)}</td>
               <td class="money">${money(t.paid)}</td>
+              <td class="money">${t.pending ? `<strong style="color:var(--orange)">${money(t.pending)}</strong>` : `<span class="muted">—</span>`}</td>
               <td><div class="line-actions">${editIcon(`App.editSale(${order.id})`)}${delIcon(`App.deleteSale(${order.id})`)}<button class="btn ghost sm" onclick="App.openSale(${order.id})">Abrir</button></div></td>
             </tr>`; }).join("")}
         </tbody>
-        ${rows.length ? `<tfoot><tr class="total-row"><td colspan="4">Total</td><td>${kg(tot.kg)}</td>${isMay ? "<td></td>" : ""}<td class="money">${money(tot.amount)}</td><td class="money">${money(tot.paid)}</td><td></td></tr></tfoot>` : ""}
+        ${rows.length ? `<tfoot><tr class="total-row"><td colspan="4">Total</td><td>${kg(tot.kg)}</td>${isMay ? "<td></td>" : ""}<td class="money">${money(tot.amount)}</td><td class="money">${money(tot.paid)}</td><td class="money">${tot.pending > 0.004 ? money(tot.pending) : "—"}</td><td></td></tr></tfoot>` : ""}
       </table>
       ${rows.length ? "" : `<div class="empty">Sin ventas de este tipo.</div>`}
     </div>`;
@@ -515,7 +520,7 @@ async function renderSalesDetail(id) {
       <div class="row wrap">
         <button class="btn ghost" onclick="App.setView('sales')">← Volver a ventas</button>
         <span class="pill">${esc(order.order_no)}</span>
-        ${statusBadge(order.status)}
+        ${saleBadge(order)}
       </div>
       <div class="row wrap">
         <button class="btn secondary" onclick="App.addPayment(${order.id})">Registrar pago</button>
@@ -1352,16 +1357,23 @@ function catalogItemOptions(selected = "") {
 
 async function newRetailSale() {
   openModal("Nueva venta de mostrador", `
-    <div class="notice ok">Se descontará café tostado disponible y se registrará el pago al momento.</div>
+    <div class="notice ok">El café tostado se descuenta al momento. El pago puede ser ahora, una parte o después.</div>
     <div class="field"><label>Cliente opcional</label><select class="select" id="retClient"><option value="">Mostrador</option>${clientOptions()}</select></div>
-    <div class="field"><label>Método de pago</label><select class="select" id="retMethod"><option>efectivo</option><option>transferencia</option><option>tarjeta</option></select></div>
-    <div class="field"><label>Cuenta que recibe</label><select class="select" id="retAccount">${accountOptions("Dinero Cafetier")}</select></div>
     <div class="field"><label>Productos</label>
       <table class="table">
         <thead><tr><th>Producto</th><th>Presentación</th><th>Peso</th><th>Precio</th><th>Cant.</th></tr></thead>
         <tbody>${productQtyRows()}</tbody>
       </table>
     </div>
+    <div class="row between" style="margin:2px 0 10px"><span class="muted">Total de la venta</span><strong class="money" id="retTotal" style="font-size:18px">${money(0)}</strong></div>
+    <div class="form-grid">
+      <div class="field"><label>Pago</label><select class="select" id="retPayMode"><option value="now">Pagó todo ahora</option><option value="later">Paga después</option><option value="partial">Pagó una parte</option></select></div>
+      <div class="field" id="retPaidWrap" style="display:none"><label>Cuánto pagó ahora</label><input class="input" id="retPaid" type="number" step="0.01" min="0" /></div>
+      <div class="field" data-ret-paynow><label>Método de pago</label><select class="select" id="retMethod"><option>efectivo</option><option>transferencia</option><option>tarjeta</option></select></div>
+      <div class="field" data-ret-paynow><label>Cuenta que recibe</label><select class="select" id="retAccount">${accountOptions("Dinero Cafetier")}</select></div>
+      <div class="field" id="retDebtorWrap" style="display:none"><label>¿Quién debe?</label><input class="input" id="retDebtor" placeholder="Nombre (queda como cliente)" /></div>
+    </div>
+    <div class="notice warn" id="retPendingNote" style="display:none;margin-top:0"></div>
     <details style="margin-top:6px"><summary class="small muted" style="cursor:pointer">Envío y empaques (opcional)</summary>
       <div class="form-grid" style="margin-top:8px">
         <div class="field"><label>Costo de envío</label><input class="input" id="retShipCost" type="number" step="0.01" value="0" /></div>
@@ -1393,15 +1405,27 @@ async function newRetailSale() {
         }
       });
       if (!lines.length) throw new Error("Elegí al menos un producto.");
+      const total = Math.round(lines.reduce((sum, l) => sum + l.quantity * l.unit_price, 0) * 100) / 100;
+      const mode = val("retPayMode");
+      const paidNow = mode === "now" ? total : mode === "later" ? 0 : Number(val("retPaid") || 0);
+      if (mode === "partial" && !(paidNow > 0)) throw new Error("Poné cuánto pagó ahora.");
+      // Si queda debiendo, hace falta saber quién: se elige el cliente o se escribe el nombre (se crea como cliente).
+      let clientId = val("retClient") || null;
+      if (paidNow < total - 0.004 && !clientId) {
+        const name = (val("retDebtor") || "").trim();
+        if (!name) throw new Error("Poné quién debe (o elegí el cliente) para saber a quién cobrarle.");
+        const existing = (state.master.clients || []).find(c => String(c.name || "").trim().toLowerCase() === name.toLowerCase());
+        clientId = existing ? existing.id : (await api("/clients", { method: "POST", body: { name } })).id;
+      }
       const shipPaidFrom = val("retShipPaidFrom") || "Dinero Cafetier";
       await api("/sales-orders", {
         method: "POST",
         body: {
           order_type: "mostrador",
-          client_id: val("retClient") || null,
+          client_id: clientId,
           payment_method: val("retMethod"),
           received_account: val("retAccount"),
-          pay_now: 1,
+          paid_amount: Math.min(paidNow, total),
           items: lines,
           shipping_cost: Number(val("retShipCost")) || 0,
           carrier: val("retCarrier") || null,
@@ -1411,11 +1435,36 @@ async function newRetailSale() {
         },
       });
       modal.remove();
-      toast("Venta registrada.", "ok");
+      toast(paidNow < total - 0.004 ? `Venta registrada. Queda pendiente de pago ${money(total - Math.min(paidNow, total))}.` : "Venta registrada.", "ok");
       await refreshMaster(true);
       setView("sales");
     }
   }]);
+  // Total en vivo y campos de pago según la opción elegida.
+  const retTotal = () => {
+    let t = 0;
+    document.querySelectorAll("[data-product-qty]").forEach(q => {
+      const qty = Number(q.value || 0); if (qty <= 0) return;
+      const pr = document.querySelector(`[data-product-price][data-product-id="${q.dataset.productId}"]`);
+      t += qty * Number(pr?.value || 0);
+    });
+    return Math.round(t * 100) / 100;
+  };
+  const refreshPay = () => {
+    const total = retTotal();
+    const mode = val("retPayMode");
+    const paid = mode === "now" ? total : mode === "later" ? 0 : Math.min(total, Number(val("retPaid") || 0));
+    document.getElementById("retTotal").textContent = money(total);
+    document.getElementById("retPaidWrap").style.display = mode === "partial" ? "" : "none";
+    document.querySelectorAll("[data-ret-paynow]").forEach(el => { el.style.display = mode === "later" ? "none" : ""; });
+    document.getElementById("retDebtorWrap").style.display = mode !== "now" && !val("retClient") ? "" : "none";
+    const note = document.getElementById("retPendingNote");
+    note.style.display = mode === "now" ? "none" : "";
+    note.textContent = `Queda pendiente de pago ${money(Math.max(0, total - paid))}. Figura en la venta y en "Por cobrar"; se cobra después con "Registrar pago".`;
+  };
+  ["retPayMode", "retPaid", "retClient"].forEach(id => { const el = document.getElementById(id); el.addEventListener("input", refreshPay); el.addEventListener("change", refreshPay); });
+  document.querySelectorAll("[data-product-qty],[data-product-price]").forEach(el => el.addEventListener("input", refreshPay));
+  refreshPay();
 }
 
 async function newWholesaleSale() {
@@ -1472,12 +1521,14 @@ async function newWholesaleSale() {
 function openSale(id) { setView("salesDetail", { id }); }
 
 async function addPayment(orderId) {
-  const { order } = await api(`/sales-orders/${orderId}`);
+  const { order, payments } = await api(`/sales-orders/${orderId}`);
+  // Lo que falta cobrar (sin contar el ISR ya cargado), para dejarlo sugerido en el monto.
+  const pendingOf = o => Math.max(0, Number(o.total_amount || 0) - (payments || []).reduce((s, p) => s + Number(p.amount || 0), 0) - Number(o.isr_amount || 0));
   openModal("Registrar pago", `
     <div class="notice ok" style="margin-top:0">Total de la venta <strong>${money(order.total_amount)}</strong>. Si te retienen impuestos, poné lo cobrado en <strong>Monto</strong> y la retención en <strong>ISR</strong>: cuando juntos llegan al total, la venta queda completada. El ISR no entra a la caja.</div>
     <div class="form-grid">
       <div class="field"><label>Fecha</label><input class="input" id="payDate" type="date" value="${esc((order.created_at || todayStr()).slice(0, 10))}" /></div>
-      <div class="field"><label>Monto cobrado</label><input class="input" id="payAmount" type="number" step="0.01" /></div>
+      <div class="field"><label>Monto cobrado</label><input class="input" id="payAmount" type="number" step="0.01" value="${pendingOf(order) > 0 ? esc(pendingOf(order).toFixed(2)) : ""}" /></div>
       <div class="field"><label>Retención ISR (no entra a caja)</label><input class="input" id="payIsr" type="number" step="0.01" value="${esc(order.isr_amount || 0)}" /></div>
       <div class="field"><label>Método</label><select class="select" id="payMethod"><option>transferencia</option><option>efectivo</option><option>tarjeta</option></select></div>
       <div class="field"><label>Cuenta que recibió</label><select class="select" id="payAccount">${accountOptions("Dinero Cafetier")}</select></div>

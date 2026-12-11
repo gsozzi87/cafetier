@@ -28,6 +28,7 @@ Sitio público + ERP interno (`/admin`) para ventas, compras, envíos, gastos, c
 ## Reglas de negocio
 - **Costo por kilo** = café verde (con su flete de compra y la merma) + empaques usados + envíos a clientes. Gas, luz y demás gastos son gastos comunes y no entran en el costo por kilo.
 - **Café verde**: el stock se muestra pero nunca bloquea ventas ni tostado, y no genera órdenes de compra automáticas. Las compras se cargan a mano.
+- **Venta de mostrador**: el café se descuenta al momento; el pago puede ser todo, una parte o después. Lo que falta queda como pago pendiente (en la venta, en Ventas y en "Por cobrar") y se cobra con *Registrar pago*. Si queda debiendo hay que decir quién (cliente existente o un nombre, que se crea como cliente).
 - **Pedidos cancelados** quedan cancelados aunque después se registren pagos o envíos; se reactivan a propósito desde el detalle del pedido.
 - **Gastos automáticos** (de compras, envíos o bitácora) y los aportes "espejo" (Itza pagó algo de su bolsillo) se editan desde su origen, nunca sueltos en Gastos o en el Libro de Caja.
 - **Devolución de capital**: no puede superar lo que el socio aportó y todavía no se le devolvió.
